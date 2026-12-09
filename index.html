@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>CMP Time Clock</title>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+<script>
+  /* ===== EDIT THIS ONE LINE: paste your Apps Script web app address (ends in /exec) ===== */
+  const SCRIPT_URL = 'PASTE_YOUR_EXEC_URL_HERE';
+  /* ======================================================================================= */
+  const COMPANY = 'CMP';
+  const PIN_LEN = 5;
+</script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body { margin: 0; height: 100%; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: #0f172a; color: #f8fafc; overflow: hidden; }
+  .wrap { height: 100%; display: flex; gap: 4vw; align-items: center; justify-content: center; padding: 3vh 4vw; }
+  .left { flex: 1; max-width: 560px; text-align: center; display: flex; flex-direction: column; align-items: center; }
+  .brand { font-size: 20px; letter-spacing: .2em; text-transform: uppercase; color: #94a3b8; }
+  .time { font-size: clamp(48px, 7.5vw, 96px); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .date { font-size: 22px; color: #cbd5e1; margin-bottom: 18px; }
+  .camwrap { position: relative; width: min(420px, 40vw); aspect-ratio: 4 / 3; border-radius: 20px; overflow: hidden;
+    background: #1e293b; border: 3px solid #334155; }
+  .camwrap.found { border-color: #22c55e; }
+  video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); display: block; }
+  .camoff { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #94a3b8;
+    font-size: 20px; padding: 20px; }
+  .hint { margin-top: 14px; color: #cbd5e1; font-size: 20px; }
+  .right { width: min(420px, 44vw); }
+  .dots { display: flex; justify-content: center; gap: 16px; height: 72px; align-items: center; margin-bottom: 12px; }
+  .dot { width: 22px; height: 22px; border-radius: 50%; border: 3px solid #475569; }
+  .dot.on { background: #f8fafc; border-color: #f8fafc; }
+  .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .key { height: clamp(70px, 12vh, 100px); font-size: 36px; font-weight: 600; border: 0; border-radius: 18px;
+    background: #1e293b; color: #f8fafc; }
+  .key:active { background: #334155; }
+  .key.alt { font-size: 22px; color: #94a3b8; }
+  .key.go { background: #16a34a; font-size: 24px; color: #fff; }
+  .overlay { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 40px; z-index: 10; }
+  .overlay.show { display: flex; }
+  #result.in  { background: #15803d; }
+  #result.out { background: #1d4ed8; }
+  #result.err { background: #b91c1c; }
+  #result .big { font-size: clamp(44px, 7vw, 84px); font-weight: 800; }
+  #result .name { font-size: clamp(30px, 4.5vw, 52px); margin-top: 10px; }
+  #result .sub { font-size: 26px; margin-top: 16px; opacity: .9; white-space: pre-line; }
+  #busy { background: rgba(15,23,42,.88); font-size: 34px; }
+  @media (orientation: portrait) { .wrap { flex-direction: column; gap: 2vh; } .right { width: min(460px, 86vw); }
+    .camwrap { width: min(360px, 60vw); } .dots { height: 56px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="left">
+    <div class="brand"><span id="co"></span> Time Clock</div>
+    <div class="time" id="clock">--:--</div>
+    <div class="date" id="date"></div>
+    <div class="camwrap" id="camwrap">
+      <video id="cam" playsinline muted autoplay></video>
+      <div class="camoff" id="camoff">Starting camera…</div>
+    </div>
+    <div class="hint" id="hint">Hold your badge up to the camera, or enter your PIN</div>
+  </div>
+  <div class="right">
+    <div class="dots" id="dots"></div>
+    <div class="pad">
+      <button class="key" onclick="press('1')">1</button><button class="key" onclick="press('2')">2</button><button class="key" onclick="press('3')">3</button>
+      <button class="key" onclick="press('4')">4</button><button class="key" onclick="press('5')">5</button><button class="key" onclick="press('6')">6</button>
+      <button class="key" onclick="press('7')">7</button><button class="key" onclick="press('8')">8</button><button class="key" onclick="press('9')">9</button>
+      <button class="key alt" onclick="clearPin()">Clear</button><button class="key" onclick="press('0')">0</button><button class="key go" onclick="submitPin()">Enter</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="busy"></div>
+<div class="overlay" id="result"><div class="big" id="rBig"></div><div class="name" id="rName"></div><div class="sub" id="rSub"></div></div>
+
+<script>
+  document.getElementById('co').textContent = COMPANY;
+
+  // Tablet key comes from the address (…/#k=KEY) and is remembered on this tablet.
+  let KEY = '';
+  const m = location.hash.match(/k=([A-Za-z0-9]+)/);
+  if (m) { KEY = m[1]; try { localStorage.setItem('tcKey', KEY); } catch (e) {} }
+  else { try { KEY = localStorage.getItem('tcKey') || ''; } catch (e) {} }
+
+  let pin = '', busy = false, resultTimer = null, idleTimer = null;
+  let camOk = false, lastScan = { text: '', t: 0 };
+  const video = document.getElementById('cam');
+  const work = document.createElement('canvas');
+  const wctx = work.getContext('2d', { willReadFrequently: true });
+
+  /* ---- clock ---- */
+  function tick() {
+    const d = new Date();
+    document.getElementById('clock').textContent = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    document.getElementById('date').textContent = d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+  }
+  tick(); setInterval(tick, 1000);
+
+  /* ---- PIN pad ---- */
+  function drawDots() {
+    const n = Math.max(PIN_LEN, pin.length);
+    let h = '';
+    for (let i = 0; i < n; i++) h += '<div class="dot' + (i < pin.length ? ' on' : '') + '"></div>';
+    document.getElementById('dots').innerHTML = h;
+  }
+  drawDots();
+  function press(d) {
+    if (busy || pin.length >= 10) return;
+    pin += d; drawDots();
+    clearTimeout(idleTimer); idleTimer = setTimeout(clearPin, 15000);
+    if (pin.length === PIN_LEN) setTimeout(submitPin, 150);
+  }
+  function clearPin() { pin = ''; drawDots(); }
+  function submitPin() { if (pin && !busy) { const p = pin; clearPin(); punch(p, 'PIN'); } }
+
+  /* ---- camera: always on for badge scanning and the punch photo ---- */
+  async function startCamera() {
+    const off = document.getElementById('camoff');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+      video.srcObject = stream;
+      await video.play();
+      camOk = true; off.style.display = 'none';
+      scanLoop();
+    } catch (e) {
+      camOk = false;
+      off.textContent = 'Camera unavailable — use your PIN';
+      document.getElementById('hint').textContent = 'Enter your PIN';
+      setTimeout(startCamera, 60000);   // keep trying in the background
+    }
+  }
+
+  function scanLoop() {
+    setTimeout(scanLoop, 250);
+    if (!camOk || busy || video.readyState < 2 || typeof jsQR === 'undefined') return;
+    const w = 480, h = Math.round(480 * video.videoHeight / video.videoWidth) || 360;
+    work.width = w; work.height = h;
+    wctx.drawImage(video, 0, 0, w, h);
+    const img = wctx.getImageData(0, 0, w, h);
+    const code = jsQR(img.data, w, h, { inversionAttempts: 'dontInvert' });
+    if (code && code.data) {
+      const now = Date.now();
+      if (code.data === lastScan.text && now - lastScan.t < 8000) return;   // same badge still being held up
+      lastScan = { text: code.data, t: now };
+      badgeFound(code.data);
+    }
+  }
+
+  // After a badge is read, give the worker a moment to lower it so the photo shows their face.
+  function badgeFound(text) {
+    busy = true;
+    const cw = document.getElementById('camwrap');
+    cw.classList.add('found');
+    showBusy('Badge read — look at the camera');
+    setTimeout(() => { cw.classList.remove('found'); busy = false; punch(text, 'QR'); }, 1200);
+  }
+
+  function snapPhoto() {
+    if (!camOk || video.readyState < 2) return '';
+    const c = document.createElement('canvas');
+    c.width = 480; c.height = Math.round(480 * video.videoHeight / video.videoWidth) || 360;
+    const ctx = c.getContext('2d');
+    ctx.translate(c.width, 0); ctx.scale(-1, 1);     // save it the way the worker saw it
+    ctx.drawImage(video, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.7).split(',')[1];
+  }
+
+  /* ---- send a punch ---- */
+  async function punch(code, method) {
+    if (busy) return;
+    busy = true;
+    const photo = snapPhoto();
+    showBusy('Working…');
+    const ctrl = new AbortController();
+    const to = setTimeout(() => ctrl.abort(), 30000);
+    try {
+      const res = await fetch(SCRIPT_URL, {
+        method: 'POST', body: JSON.stringify({ key: KEY, code: code, method: method, photo: photo }), signal: ctrl.signal });
+      showResult(await res.json());
+    } catch (e) {
+      showResult({ ok: false, message: 'Could not reach the time sheet. Check Wi-Fi and try again.' });
+    } finally { clearTimeout(to); }
+  }
+
+  function showBusy(text) {
+    const b = document.getElementById('busy'); b.textContent = text; b.classList.add('show');
+  }
+
+  function showResult(r) {
+    document.getElementById('busy').classList.remove('show');
+    const el = document.getElementById('result');
+    el.className = 'overlay show ' + (!r.ok ? 'err' : r.action === 'IN' ? 'in' : 'out');
+    if (r.ok) {
+      document.getElementById('rBig').textContent = r.action === 'IN' ? '✓ Clocked IN' : '✓ Clocked OUT';
+      document.getElementById('rName').textContent = r.name;
+      let sub = 'at ' + r.time;
+      if (r.action === 'OUT' && r.hours != null) sub += '  ·  ' + Number(r.hours).toFixed(2) + ' hours';
+      if (r.note) sub += '\n(' + r.note + ' — tell your supervisor)';
+      document.getElementById('rSub').textContent = sub;
+    } else {
+      document.getElementById('rBig').textContent = '✕';
+      document.getElementById('rName').textContent = r.message || 'Something went wrong.';
+      document.getElementById('rSub').textContent = '';
+    }
+    clearTimeout(resultTimer);
+    resultTimer = setTimeout(closeResult, r.ok ? 3500 : 3000);
+  }
+  function closeResult() {
+    document.getElementById('result').className = 'overlay'; busy = false;
+  }
+  document.getElementById('result').onclick = () => { clearTimeout(resultTimer); closeResult(); };
+
+  /* ---- start up ---- */
+  if (SCRIPT_URL.indexOf('/exec') < 0) {
+    busy = true; showBusy('Setup needed: paste the Apps Script /exec address into index.html');
+  } else if (!KEY) {
+    busy = true; showBusy('Setup needed: add #k=YOUR-TABLET-KEY to the end of this page address');
+  } else {
+    startCamera();
+  }
+
+  async function keepAwake() { try { if ('wakeLock' in navigator) await navigator.wakeLock.request('screen'); } catch (e) {} }
+  keepAwake(); document.addEventListener('visibilitychange', () => { if (!document.hidden) keepAwake(); });
+</script>
+</body>
+</html>
