@@ -62,7 +62,7 @@
       <video id="cam" playsinline muted autoplay></video>
       <div class="camoff" id="camoff">Starting camera…</div>
     </div>
-    <div class="hint" id="hint">Hold your badge up to the camera, or enter your PIN</div>
+    <div class="hint" id="hint">Hold your badge up to the camera, or type your ID badge number</div>
   </div>
   <div class="right">
     <div class="dots" id="dots"></div>
@@ -118,7 +118,7 @@
   function clearPin() { pin = ''; drawDots(); }
   function submitPin() { if (pin && !busy) { const p = pin; clearPin(); punch(p, 'PIN'); } }
 
-  /* ---- camera: always on for badge scanning and the punch photo ---- */
+  /* ---- camera: used only to read badges; no pictures are taken or saved ---- */
   async function startCamera() {
     const off = document.getElementById('camoff');
     try {
@@ -130,8 +130,8 @@
       scanLoop();
     } catch (e) {
       camOk = false;
-      off.textContent = 'Camera unavailable — use your PIN';
-      document.getElementById('hint').textContent = 'Enter your PIN';
+      off.textContent = 'Camera unavailable — type your ID badge number';
+      document.getElementById('hint').textContent = 'Type your ID badge number';
       setTimeout(startCamera, 60000);   // keep trying in the background
     }
   }
@@ -152,36 +152,24 @@
     }
   }
 
-  // After a badge is read, give the worker a moment to lower it so the photo shows their face.
+  // Flash the camera frame green, then send the badge.
   function badgeFound(text) {
-    busy = true;
     const cw = document.getElementById('camwrap');
     cw.classList.add('found');
-    showBusy('Badge read — look at the camera');
-    setTimeout(() => { cw.classList.remove('found'); busy = false; punch(text, 'QR'); }, 1200);
-  }
-
-  function snapPhoto() {
-    if (!camOk || video.readyState < 2) return '';
-    const c = document.createElement('canvas');
-    c.width = 480; c.height = Math.round(480 * video.videoHeight / video.videoWidth) || 360;
-    const ctx = c.getContext('2d');
-    ctx.translate(c.width, 0); ctx.scale(-1, 1);     // save it the way the worker saw it
-    ctx.drawImage(video, 0, 0, c.width, c.height);
-    return c.toDataURL('image/jpeg', 0.7).split(',')[1];
+    setTimeout(() => cw.classList.remove('found'), 800);
+    punch(text, 'QR');
   }
 
   /* ---- send a punch ---- */
   async function punch(code, method) {
     if (busy) return;
     busy = true;
-    const photo = snapPhoto();
     showBusy('Working…');
     const ctrl = new AbortController();
     const to = setTimeout(() => ctrl.abort(), 30000);
     try {
       const res = await fetch(SCRIPT_URL, {
-        method: 'POST', body: JSON.stringify({ key: KEY, code: code, method: method, photo: photo }), signal: ctrl.signal });
+        method: 'POST', body: JSON.stringify({ key: KEY, code: code, method: method }), signal: ctrl.signal });
       showResult(await res.json());
     } catch (e) {
       showResult({ ok: false, message: 'Could not reach the time sheet. Check Wi-Fi and try again.' });
